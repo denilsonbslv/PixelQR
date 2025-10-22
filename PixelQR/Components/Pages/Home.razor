@@ -1,0 +1,258 @@
+﻿@page "/"
+@rendermode InteractiveServer
+@using PixelQR.Models
+@using PixelQR.Models.ENUMs
+@using PixelQR.Services
+@using System.Timers
+@implements IDisposable
+@inject IQrCodeService MeuServicoQr
+
+<PageTitle>Gerador QR</PageTitle>
+
+<div class="row">
+    <div class="col-md-6">
+        <h3>Configurações</h3>
+
+        <div class="mb-3">
+            <label for="texto-qr" class="form-label">Texto:</label>
+            <input type="text" id="texto-qr" class="form-control"
+                   placeholder="Digite o conteúdo do seu QR Code"
+                   @bind="TextoInput"
+                   @bind:event="oninput" />
+        </div>
+
+        <div class="row">
+            <div class="col-6 mb-3">
+                <label for="cor-modulos" class="form-label">Cor dos Modulos:</label>
+                <input type="color" id="cor-modulos" class="form-control form-control-color"
+                       @bind="CorModulosInput" />
+            </div>
+            <div class="col-6 mb-3">
+                <label for="cor-fundo" class="form-label">Cor do Fundo:</label>
+                <input type="color" id="cor-fundo" class="form-control form-control-color"
+                       @bind="CorFundoInput" />
+            </div>
+        </div>
+
+        <div class="mb-3">
+            <label for="estilo-qr" class="form-label">Estilo:</label>
+            <select id="estilo-qr" class="form-select" @bind="EstiloInput">
+                @foreach (var estilo in Enum.GetValues<EstiloQrCode>())
+                {
+                    <option value="@estilo">@estilo.ToString()</option>
+                }
+            </select>
+        </div>
+
+        <div class="mb-3">
+            <label for="logo-upload" class="form-label">Logo (Opcional):</label>
+            <InputFile id="logo-upload" class="form-control" OnChange="CarregarLogoEAtualizar" accept=".png,.jpg,.jpeg" />
+
+            @if (!string.IsNullOrEmpty(statusUpload))
+            {
+                <div class="form-text @(opcoesQr.Logo != null ? "text-success" : "text-danger")">
+                    @statusUpload
+                </div>
+            }
+
+            @if (opcoesQr.Logo != null)
+            {
+                <button class="btn btn-sm btn-outline-danger mt-2" @onclick="RemoverLogo" type="button">
+                    <span class="oi oi-trash" aria-hidden="true"></span> Remover Logo
+                </button>
+            }
+        </div>
+
+    </div>
+    <div class="col-md-6">
+        <h3>Pré-visualização</h3>
+
+        <div class="text-center p-3 border rounded" style="background-color: #f8f9fa;">
+            @if (resultadoQr != null && resultadoQr.Sucesso)
+            {
+                <img src="@resultadoQr.Base64Image" class="img-fluid" alt="QR Code Gerado" />
+            }
+            else
+            {
+                <div class="d-flex align-items-center justify-content-center" style="min-height: 250px;">
+                    <span class="text-muted">@(string.IsNullOrWhiteSpace(opcoesQr.Texto) ? "Digite algo para gerar o QR Code" : "A pré-visualização aparecerá aqui")</span>
+                </div>
+            }
+        </div>
+
+        @if (resultadoQr != null && !resultadoQr.Sucesso)
+        {
+            <div class="alert alert-danger mt-3">@resultadoQr.Mensagem</div>
+        }
+    </div>
+</div>
+
+@code {
+    // Modelo principal que guarda os dados
+    private QrCodeOptions opcoesQr = new QrCodeOptions();
+
+    private QrCodeReturn? resultadoQr;
+    private string statusUpload = "";
+    private System.Timers.Timer? debounceTimer;
+
+    // --- Início das Propriedades de Wrapper ---
+    //    Elas ligam a UI (bind) ao modelo E disparam o timer.
+
+    private string TextoInput
+    {
+        get => opcoesQr.Texto;
+        set
+        {
+            if (opcoesQr.Texto != value)
+            {
+                opcoesQr.Texto = value;
+                OnOptionChanged(); // Dispara o timer
+            }
+        }
+    }
+
+    private string CorModulosInput
+    {
+        get => opcoesQr.CorModulos;
+        set
+        {
+            if (opcoesQr.CorModulos != value)
+            {
+                opcoesQr.CorModulos = value;
+                OnOptionChanged(); // Dispara o timer
+            }
+        }
+    }
+
+    private string CorFundoInput
+    {
+        get => opcoesQr.CorFundo;
+        set
+        {
+            if (opcoesQr.CorFundo != value)
+            {
+                opcoesQr.CorFundo = value;
+                OnOptionChanged(); // Dispara o timer
+            }
+        }
+    }
+
+    private EstiloQrCode EstiloInput
+    {
+        get => opcoesQr.Estilo;
+        set
+        {
+            if (opcoesQr.Estilo != value)
+            {
+                opcoesQr.Estilo = value;
+                OnOptionChanged(); // Dispara o timer
+            }
+        }
+    }
+    // --- Fim das Propriedades de Wrapper ---
+
+
+    protected override void OnInitialized()
+    {
+        debounceTimer = new System.Timers.Timer(500); // 500ms
+        debounceTimer.Elapsed += HandleDebounceTimerElapsed;
+        debounceTimer.AutoReset = false;
+
+        // Gera o QR inicial se houver texto padrão
+        if (!string.IsNullOrWhiteSpace(opcoesQr.Texto))
+        {
+            GerarQrCode();
+        }
+    }
+
+    // Reinicia o timer
+    private void OnOptionChanged()
+    {
+        debounceTimer?.Stop();
+        debounceTimer?.Start();
+    }
+
+    // Quando o timer dispara, gera o QR
+    private void HandleDebounceTimerElapsed(object? sender, ElapsedEventArgs e)
+    {
+        InvokeAsync(GerarQrCode);
+    }
+
+    // O InputFile chama este método
+    private async Task CarregarLogoEAtualizar(InputFileChangeEventArgs e)
+    {
+        await CarregarLogo(e); // Lê o arquivo e salva em 'opcoesQr.Logo'
+        OnOptionChanged();     // Dispara o timer para regerar o QR
+    }
+
+    private async Task CarregarLogo(InputFileChangeEventArgs e)
+    {
+        var arquivo = e.File;
+        if (arquivo == null)
+        {
+            opcoesQr.Logo = null;
+            statusUpload = "";
+            return;
+        }
+
+        try
+        {
+            const long maxFileSize = 1024 * 1024; // 1MB
+            using (var memoryStream = new MemoryStream())
+            {
+                await arquivo.OpenReadStream(maxFileSize).CopyToAsync(memoryStream);
+                opcoesQr.Logo = memoryStream.ToArray();
+            }
+            statusUpload = $"Logo '{arquivo.Name}' carregado.";
+        }
+        catch (Exception ex)
+        {
+            opcoesQr.Logo = null;
+            statusUpload = $"Erro ao ler arquivo: {ex.Message}";
+        }
+    }
+
+    // INÍCIO: Adição do Método RemoverLogo
+    /// <summary>
+    /// Chamado pelo botão "Remover Logo". Limpa o logo e regera o QR Code.
+    /// </summary>
+    private void RemoverLogo()
+    {
+        opcoesQr.Logo = null;
+        statusUpload = ""; // Limpa a mensagem de status
+
+        // Dispara o timer para regerar o QR Code (agora sem o logo)
+        OnOptionChanged();
+    }
+    // FIM: Adição do Método RemoverLogo
+
+    // O método de geração de QR Code
+    private void GerarQrCode()
+    {
+        if (string.IsNullOrWhiteSpace(opcoesQr.Texto))
+        {
+            resultadoQr = null;
+            StateHasChanged();
+            return;
+        }
+
+        try
+        {
+            resultadoQr = MeuServicoQr.GerarQrCode(opcoesQr);
+        }
+        catch (Exception ex)
+        {
+            resultadoQr = new QrCodeReturn
+            {
+                Sucesso = false,
+                Mensagem = $"Erro inesperado: {ex.Message}"
+            };
+        }
+        StateHasChanged(); // Força a UI a atualizar
+    }
+
+    public void Dispose()
+    {
+        debounceTimer?.Dispose();
+    }
+}
